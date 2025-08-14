@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Temporal Globe Explorer — MVP</title>
+  <style>
+    :root {
+      --bg: #0b1020; --panel:#11162a; --ink:#e7ebff; --muted:#9aa3c7; --accent:#6ee7ff; --accent-2:#a78bfa; --danger:#ff6b6b;
+    }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"; }
+    .app { display: grid; grid-template-columns: 1fr 360px; grid-template-rows: 64px 1fr; height: 100%; }
+    header { grid-column: 1 / span 2; display:flex; align-items:center; gap:12px; padding: 0 16px; background: linear-gradient(180deg, rgba(255,255,255,0.06), rgba(0,0,0,0)); border-bottom: 1px solid rgba(255,255,255,0.06); }
+    header h1 { font-size: 18px; letter-spacing: .2px; margin:0; font-weight: 600; }
+    header .controls { margin-left:auto; display:flex; gap:16px; align-items:center; }
+    header label { font-size:12px; color: var(--muted); display:flex; align-items:center; gap:8px; }
+    header input[type="range"] { width: 320px; }
+
+    #globe-wrap { position: relative; }
+    #globe { width: 100%; height: calc(100vh - 64px); background: radial-gradient(1200px 500px at 50% -200px, #1a2350, #0b1020 60%); }
+
+    aside { background: var(--panel); border-left: 1px solid rgba(255,255,255,0.06); padding: 12px; overflow: auto; }
+    .card { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 12px; }
+    .card + .card { margin-top: 10px; }
+    .pill { display:inline-block; padding: 4px 8px; font-size: 11px; border-radius: 999px; background: rgba(167,139,250,0.15); color: #d8ccff; border: 1px solid rgba(167,139,250,0.35); }
+    .muted { color: var(--muted); }
+    .row { display:flex; align-items:center; gap: 10px; }
+    .row.wrap { flex-wrap: wrap; }
+    .filters { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:6px; }
+    .filters label { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); padding: 6px 8px; border-radius: 12px; font-size: 12px; display:flex; gap:8px; align-items:center; }
+    .small { font-size: 12px; }
+    .hint { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+    .year { font-weight: 700; color: #b5f0ff; }
+    .footer { font-size: 12px; color: var(--muted); text-align:center; margin-top: 12px; }
+    .selected-pt { color: #89f7fe; font-weight: 600; }
+
+    /* Toast */
+    .toast { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.6); border: 1px solid rgba(255,255,255,0.12); color: #fff; padding: 8px 12px; border-radius: 12px; font-size: 12px; pointer-events: none; opacity: 0; transition: opacity .25s ease; }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>Temporal Globe Explorer — MVP</h1>
+      <div class="controls">
+        <label>Year
+          <input id="yearRange" type="range" min="-500" max="2025" step="1" value="1969"/>
+          <span id="yearLabel" class="year">1969</span>
+        </label>
+        <label class="row">Radius
+          <input id="radius" type="number" value="300" min="10" max="2000" step="10" style="width:80px;"/> km
+        </label>
+      </div>
+    </header>
+
+    <div id="globe-wrap">
+      <div id="globe"></div>
+      <div id="toast" class="toast">Click the globe to query nearby events</div>
+    </div>
+
+    <aside>
+      <div class="card">
+        <div class="row wrap small">
+          <strong>Filters</strong>
+          <span class="muted">(multi-select)</span>
+        </div>
+        <div id="filters" class="filters" style="margin-top:8px;"></div>
+        <div class="hint">Tip: drag to rotate, scroll to zoom, click to select a point.</div>
+      </div>
+
+      <div class="card" style="margin-top:10px;">
+        <div class="row" style="justify-content:space-between;">
+          <strong>Results</strong>
+          <span id="resultMeta" class="muted small">0 events</span>
+        </div>
+        <div id="results" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="footer">Single-file demo. Uses <span class="muted">three.js</span> + <span class="muted">three-globe</span>. Data is local sample only.</div>
+    </aside>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+    import { OrbitControls } from 'https://unpkg.com/three@0.160.0/examples/jsm/controls/OrbitControls.js';
+    import ThreeGlobe from 'https://unpkg.com/three-globe@2.31.5/dist/three-globe.module.js';
+
+    // ---------- Sample curated events (annual granularity) ----------
+    // category: conflict | science | culture | politics | natural | exploration | sports
+    const EVENTS = [
+      { id:1, title:'Pompeii Eruption', summary:'Mount Vesuvius erupts, burying Pompeii and Herculaneum.', cats:['natural'], year:79, lat:40.749, lon:14.487, sources:['https://en.wikipedia.org/wiki/Mount_Vesuvius'] },
+      { id:2, title:'Magna Carta', summary:'Magna Carta sealed at Runnymede.', cats:['politics'], year:1215, lat:51.436, lon:-0.561, sources:['https://en.wikipedia.org/wiki/Magna_Carta'] },
+      { id:3, title:'Mongol Empire rises', summary:'Temüjin becomes Genghis Khan.', cats:['politics','conflict'], year:1206, lat:47.210, lon:102.832, sources:['https://en.wikipedia.org/wiki/Genghis_Khan'] },
+      { id:4, title:'Declaration of Independence', summary:'United States declares independence.', cats:['politics','culture'], year:1776, lat:39.948, lon:-75.150, sources:['https://en.wikipedia.org/wiki/United_States_Declaration_of_Independence'] },
+      { id:5, title:'Battle of Waterloo', summary:'Napoleon defeated at Waterloo.', cats:['conflict'], year:1815, lat:50.680, lon:4.412, sources:['https://en.wikipedia.org/wiki/Battle_of_Waterloo'] },
+      { id:6, title:'Meiji Restoration', summary:'Restoration of imperial rule in Japan.', cats:['politics','culture'], year:1868, lat:35.676, lon:139.650, sources:['https://en.wikipedia.org/wiki/Meiji_Restoration'] },
+      { id:7, title:'World War I begins', summary:'Assassination in Sarajevo triggers global conflict.', cats:['conflict','politics'], year:1914, lat:43.856, lon:18.413, sources:['https://en.wikipedia.org/wiki/World_War_I'] },
+      { id:8, title:'India Independence', summary:'India becomes independent from Britain.', cats:['politics','culture'], year:1947, lat:28.6139, lon:77.2090, sources:['https://en.wikipedia.org/wiki/Independence_Day_(India)'] },
+      { id:9, title:'Apollo 11 Launch', summary:'Launch from Kennedy Space Center; first Moon landing.', cats:['science','exploration'], year:1969, lat:28.5721, lon:-80.6480, sources:['https://en.wikipedia.org/wiki/Apollo_11'] },
+      { id:10, title:'Fall of the Berlin Wall', summary:'Opening of the border in Berlin.', cats:['politics','culture'], year:1989, lat:52.516, lon:13.377, sources:['https://en.wikipedia.org/wiki/Berlin_Wall'] },
+      { id:11, title:'Tōhoku Earthquake', summary:'9.1 magnitude earthquake and tsunami.', cats:['natural'], year:2011, lat:38.322, lon:142.369, sources:['https://en.wikipedia.org/wiki/2011_T%C5%8Dhoku_earthquake_and_tsunami'] },
+      { id:12, title:'2016 Summer Olympics', summary:'Rio de Janeiro hosts the Games.', cats:['sports','culture'], year:2016, lat:-22.9068, lon:-43.1729, sources:['https://en.wikipedia.org/wiki/2016_Summer_Olympics'] },
+      { id:13, title:'COVID-19 declared pandemic', summary:'WHO declares COVID-19 a pandemic.', cats:['science','politics','culture'], year:2020, lat:46.201, lon:6.146, sources:['https://en.wikipedia.org/wiki/COVID-19_pandemic'] }
+    ];
+
+    const ALL_CATS = Array.from(new Set(EVENTS.flatMap(e => e.cats))).sort();
+
+    // ---------- UI state ----------
+    const state = {
+      year: 1969,
+      radiusKm: 300,
+      cats: new Set(ALL_CATS)
+    };
+
+    // ---------- Build filters UI ----------
+    const filtersEl = document.getElementById('filters');
+    ALL_CATS.forEach(cat => {
+      const id = `cat-${cat}`;
+      const label = document.createElement('label');
+      label.innerHTML = `<input id="${id}" type="checkbox" checked> <span>${cat}</span>`;
+      filtersEl.appendChild(label);
+      label.querySelector('input')?.addEventListener('change', (e) => {
+        if (e.target.checked) state.cats.add(cat); else state.cats.delete(cat);
+        refreshResults();
+        updateMarkers();
+      });
+    });
+
+    // ---------- Scene setup ----------
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const globeDiv = document.getElementById('globe');
+    globeDiv.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = null;
+    const camera = new THREE.PerspectiveCamera(45, 2, 0.1, 1000);
+    camera.position.set(0, 0, 340); // Z away from origin
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.minDistance = 150;
+    controls.maxDistance = 500;
+
+    const globe = new ThreeGlobe()
+      .globeImageUrl('https://unpkg.com/three-globe/example/img/earth-dark.jpg')
+      .bumpImageUrl('https://unpkg.com/three-globe/example/img/earth-topology.png');
+
+    // Add atmospheric glow
+    const atmosphere = new THREE.Mesh(
+      new THREE.SphereGeometry(100, 75, 75),
+      new THREE.ShaderMaterial({
+        vertexShader: `varying vec3 vNormal; void main(){ vNormal=normalize(normalMatrix*normal); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+        fragmentShader: `varying vec3 vNormal; void main(){ float intensity = pow(0.7 - dot(vNormal, vec3(0.0,0.0,1.0)), 3.0); gl_FragColor = vec4(0.4,0.7,1.0,1.0) * intensity; }`,
+        blending: THREE.AdditiveBlending,
+        side: THREE.BackSide,
+        transparent: true
+      })
+    );
+    atmosphere.scale.setScalar(1.05);
+
+    scene.add(globe);
+    scene.add(atmosphere);
+
+    // Lighting
+    const ambLight = new THREE.AmbientLight(0x8899ff, 0.9);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    dirLight.position.set(-2, 1, 1);
+    scene.add(ambLight, dirLight);
+
+    // Resize handler
+    function onResize(){
+      const w = globeDiv.clientWidth; const h = globeDiv.clientHeight;
+      renderer.setSize(w, h, false);
+      camera.aspect = w/h; camera.updateProjectionMatrix();
+    }
+    window.addEventListener('resize', onResize); onResize();
+
+    // ---------- Markers Layer ----------
+    const markerGeom = new THREE.SphereGeometry(0.8, 8, 8);
+    function makeMarker(color=0x6ee7ff){
+      return new THREE.Mesh(markerGeom, new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.7 }));
+    }
+
+    const markersGroup = new THREE.Group();
+    scene.add(markersGroup);
+
+    function latLonToVec3(lat, lon, r=100){
+      const phi = (90 - lat) * (Math.PI/180);
+      const theta = (lon + 180) * (Math.PI/180);
+      const x = -r * Math.sin(phi) * Math.cos(theta);
+      const z =  r * Math.sin(phi) * Math.sin(theta);
+      const y =  r * Math.cos(phi);
+      return new THREE.Vector3(x,y,z);
+    }
+
+    function updateMarkers(){
+      markersGroup.clear();
+      const year = state.year;
+      const activeCats = state.cats;
+      const filtered = EVENTS.filter(e => e.year === year && e.cats.some(c => activeCats.has(c)));
+      filtered.forEach(e => {
+        const m = makeMarker(0xa78bfa);
+        const p = latLonToVec3(e.lat, e.lon, 100);
+        m.position.copy(p);
+        m.userData = { event: e };
+        markersGroup.add(m);
+      });
+    }
+
+    // ---------- Picking (click → lat/lon) ----------
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+
+    globeDiv.addEventListener('click', (ev) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      mouse.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      mouse.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(mouse, camera);
+      const intersects = raycaster.intersectObject(globe, true);
+      if (intersects.length) {
+        const pt = intersects[0].point; // vec3 on globe surface (radius ~100)
+        const { lat, lon } = vec3ToLatLon(pt);
+        lastSelected = { lat, lon };
+        showToast(`Selected • ${lat.toFixed(2)}°, ${lon.toFixed(2)}°`);
+        refreshResults();
+      }
+    });
+
+    function vec3ToLatLon(v){
+      const r = v.length();
+      const lat = Math.asin(v.y / r) * 180/Math.PI;
+      const lon = Math.atan2(v.z, v.x) * 180/Math.PI;
+      return { lat, lon };
+    }
+
+    // ---------- Haversine distance (km) ----------
+    function haversineKm(lat1, lon1, lat2, lon2){
+      const R = 6371; // km
+      const toRad = d => d * Math.PI/180;
+      const dLat = toRad(lat2-lat1), dLon = toRad(lon2-lon1);
+      const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon/2)**2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    }
+
+    // ---------- Results panel ----------
+    const resultsEl = document.getElementById('results');
+    const resultMetaEl = document.getElementById('resultMeta');
+    let lastSelected = null; // {lat, lon}
+
+    function refreshResults(){
+      const year = state.year;
+      const radiusKm = state.radiusKm;
+      const cats = state.cats;
+      const eventsInYear = EVENTS.filter(e => e.year === year && e.cats.some(c => cats.has(c)));
+
+      let nearby = eventsInYear;
+      if (lastSelected){
+        nearby = eventsInYear
+          .map(e => ({ e, d: haversineKm(lastSelected.lat, lastSelected.lon, e.lat, e.lon) }))
+          .filter(x => x.d <= radiusKm)
+          .sort((a,b) => a.d - b.d)
+          .map(x => ({...x.e, distance:x.d}));
+      }
+
+      resultsEl.innerHTML = nearby.length ? nearby.map(renderEvent).join('') : `
+        <div class="muted small">${ lastSelected ? 'No events in range for this year.' : 'Pick a point on the globe to search nearby events for the selected year.'}</div>
+      `;
+      resultMetaEl.textContent = `${nearby.length} event${nearby.length!==1?'s':''} ${lastSelected? 'near selection':''}`;
+
+      updateMarkers();
+    }
+
+    function renderEvent(e){
+      const pills = e.cats.map(c => `<span class="pill">${c}</span>`).join(' ');
+      const srcs = (e.sources||[]).map(u => `<a href="${u}" target="_blank" rel="noopener" class="small">source</a>`).join(' • ');
+      const d = e.distance!=null ? `<span class="muted small">${e.distance.toFixed(0)} km</span>` : '';
+      return `
+        <div class="card">
+          <div class="row" style="justify-content:space-between; align-items:start;">
+            <div style="max-width:70%">
+              <div class="small muted">${e.year}</div>
+              <div style="font-weight:600;">${e.title}</div>
+            </div>
+            ${d}
+          </div>
+          <div class="small" style="margin-top:6px;">${e.summary}</div>
+          <div class="row wrap" style="margin-top:8px; gap:6px;">${pills}</div>
+          <div class="small" style="margin-top:8px;">${srcs}</div>
+        </div>`;
+    }
+
+    // ---------- Controls ----------
+    const yearRange = document.getElementById('yearRange');
+    const yearLabel = document.getElementById('yearLabel');
+    yearRange.addEventListener('input', () => {
+      state.year = parseInt(yearRange.value, 10);
+      yearLabel.textContent = state.year;
+      refreshResults();
+    });
+
+    const radiusInput = document.getElementById('radius');
+    radiusInput.addEventListener('change', () => {
+      state.radiusKm = Math.max(10, Math.min(2000, parseInt(radiusInput.value,10) || 300));
+      refreshResults();
+    });
+
+    // ---------- Render loop ----------
+    function animate(){
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    // ---------- Toast helper ----------
+    const toastEl = document.getElementById('toast');
+    let toastTimer;
+    function showToast(msg){
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(()=> toastEl.classList.remove('show'), 1400);
+    }
+
+    // ---------- Init ----------
+    updateMarkers();
+    refreshResults();
+    animate();
+  </script>
+</body>
+</html>
